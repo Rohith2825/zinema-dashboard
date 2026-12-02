@@ -140,18 +140,42 @@ You can see only this one frame, so judge only what is in it and never guess abo
   );
 }
 
-// ───────────── Lyrics ─────────────
-const Score = z.number().describe("Whole number from 1 (weak) to 10 (excellent).");
+// ───────────── Lyrics: Zinema's A&R rubric ─────────────
+// Three lenses (A&R, Songwriter, Lead Lyricist), scored on Zinema's calibration, with exact rewrites.
+const Criterion = z.object({
+  score: z.number().describe("Whole number 1–10 on the calibration scale."),
+  note: z.string().describe("One or two sentences of evidence from this lyric. Quote the line you mean."),
+  from_text_only: z.boolean().describe("True when this criterion really needs the audio and you judged it from the words alone."),
+});
 const LyricReview = z.object({
-  language: z.string().describe("Language(s) the lyric is written in."),
-  hook: z.object({ score: Score, line: z.string().describe("The line most likely to stick, quoted from the lyric."), note: z.string() }),
-  singability: z.object({ score: Score, note: z.string().describe("Rhythm, breath, awkward syllable clusters, lines that are hard to sing.") }),
-  wordplay: z.object({ score: Score, note: z.string() }),
-  short_video_fit: z.object({ score: Score, best_15_seconds: z.string().describe("The 2–4 lines that would work best as a reel or short, quoted."), note: z.string() }),
-  sensitivity: z.object({ status: Level, note: z.string().describe("Anything that could offend on religion, caste, region, gender or politics, explicit words, or lines very close to a well-known existing song. 'Nothing found' if clean.") }),
-  alternative_hooks: z.array(z.string()).describe("Two or three alternative hook lines in the lyric's own language and script."),
-  suggestions: z.array(z.string()).describe("Up to five concrete changes, most useful first. Quote the line each one is about."),
-  summary: z.string().describe("Two or three sentences for the lyricist."),
+  language: z.string().describe("Language(s) and script(s) the lyric is written in, e.g. 'Tamil (Tamil script) with English'."),
+  ar: z.object({
+    core_intent: Criterion.describe("Core intent & emotional alignment: does the message match the brief, does the emotional arc land?"),
+    mass_appeal: Criterion.describe("Mass appeal, time-to-hook and short-form cut: does it lock attention in the first 15–20 seconds, is the hook memorable, is there a clean self-contained 15–30 second reel moment?"),
+    sonic_identity: Criterion.describe("Sonic identity & production direction the lyric implies (instrumentation, style, avoiding generic synthetic tropes). Usually judged from text only."),
+  }),
+  songwriter: z.object({
+    structure: Criterion.describe("Song structure & pacing: tension and release across Pallavi / Anupallavi / Charanam or Verse / Pre-chorus / Chorus / Bridge / Outro; does the bridge lift or pivot without dragging?"),
+    prosody: Criterion.describe("Prosody & melodic phrasing: natural word stress on strong beats, open vowels on sustained notes."),
+    narrative: Criterion.describe("Narrative arc & progression: does each section move the story, shift perspective or deepen the payoff?"),
+    originality: Criterion.describe("Originality & visual imagery: clichés, stale metaphors, abstract 'telling' lines vs concrete sensory 'showing'."),
+  }),
+  lyricist: z.object({
+    language_craft: Criterion.describe("Language, word choice & script accuracy: vocabulary, register, cultural resonance, natural code-mixing (Tanglish/Hinglish), written meter matching native sung phonetics in its script and in Roman drafts."),
+    singability: Criterion.describe("Singability, vocal dynamics & breathing room: phonetic flow, solo/duet interplay, intimate verse vs open chorus, bars not overcrowded."),
+    rhythm_rhyme: Criterion.describe("Rhythm, syllables & rhyming: meter, cadence, syllable counts, rhyme scheme tightness."),
+    emotional_truth: Criterion.describe("Meaningfulness & emotional truth: depth and honesty; constructive tone where the brief wants it, without sanitising darker themes."),
+  }),
+  overall: z.number().describe("Overall score 1–10 on the calibration scale. Not an average: weigh what decides whether this song works."),
+  hook_line: z.string().describe("The strongest line, quoted exactly."),
+  reel_moment: z.string().describe("The 15–30 second section that would work as a reel or short, quoted exactly; or say there isn't one yet."),
+  gaps: z.array(z.object({
+    where: z.string().describe("The section and the exact line(s), quoted as written."),
+    problem: z.string().describe("What is wrong: weak line, overcrowded bar, 'telling' phrase, structural bottleneck, prosody clash, sonic mismatch..."),
+    fix: z.string().describe("The concrete fix. For a lyric problem, give the rewritten line(s) in the lyric's own language and script."),
+  })).describe("The changes that would take this to 10/10, most important first. Three to eight items."),
+  sensitivity: z.object({ status: Level, note: z.string().describe("Anything that could offend on religion, caste, region, gender or politics, explicit words, or lines very close to a well-known song. 'Nothing found' if clean.") }),
+  summary: z.string().describe("Three or four sentences: the verdict and the single most important next step."),
 });
 export type LyricReview = z.infer<typeof LyricReview>;
 
@@ -161,10 +185,18 @@ export function reviewLyrics(lyrics: { text: string } | { pdf: Buffer }, song: S
     : [{ type: "text", text: `${about(song)}${stats ? `\n\nCounts measured by code: ${JSON.stringify(stats)}` : ""}\n\n<lyric>\n${lyrics.text}\n</lyric>` }];
   return ask(
     LyricReview,
-    `${LABEL} You review a song lyric before music is made for it, as an experienced A&R person who knows Indian film and independent music in this language. ${PLAIN}
+    `${LABEL} You are Zinema's Chief A&R, songwriter and lead lyricist. Your mandate is to validate commercial viability, structural craftsmanship and poetic integrity. Evaluate this lyric with candour and zero flattery.
 
-Judge the lyric as it will be heard, not as poetry on a page: does the hook land within the first lines of the chorus, can it be sung comfortably, would a 15-second cut make someone replay it. Write your notes in English, but quote lyric lines exactly as written and write alternative hook lines in the lyric's own language and script.
-Scores should be honest: most working lyrics are 5–7, and 9–10 is rare. On a Spiritual page, judge devotion and clarity rather than trendiness, and be careful about anything that could be seen as disrespectful.
+Score every criterion on this calibration, and use the whole range honestly:
+1–5: fundamental structural, lyrical or sonic flaws; needs major rework.
+6: promising rough draft with clear gaps.
+7–8: release-ready with targeted polish needed.
+9: commercial and artistic standout.
+10: timeless benchmark (rare).
+
+You have the words only, not the audio. For criteria that depend on the recording (sonic identity, melodic phrasing, time-to-hook in seconds), judge what the lyric implies, set from_text_only to true, and say so in the note rather than inventing details about the sound.
+Quote lyric lines exactly as written. Write your notes in plain English for the team; write every rewritten line in the lyric's own language and script. On a Spiritual page, judge devotion, accuracy of names and respect as well as craft.
+In the gaps, be specific: the exact line, the exact problem, the exact rewrite. Do not pad the list.
 You are advising the lyricist and the person who approves the lyric; they decide.`,
     body,
   );

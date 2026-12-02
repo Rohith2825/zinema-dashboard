@@ -83,6 +83,7 @@ export function GuideContent({ stickyTop = "lg:top-24" }: { stickyTop?: string }
             </Section>
 
             <Section id="formats" title="Formats & publishing">
+              <p>If two songs are versions of the same song (a remix, lofi or another-language version), link them under <b>Versions</b> on either song page. Each keeps its own ISRC, files and release date.</p>
               <p>A song lives in many formats — vertical, carousel, lyric video, flagship music video, AI music video, visualizer, image-only video, audio. Add one at any time, even years after release.</p>
               <p>Each format has its own checklist, owner, planned date and files. When it goes out, tick where it was posted under <b>Published on</b> (Instagram, YouTube, Shorts, Spotify…) with the link. The first tick marks the format live and puts it on the calendar.</p>
             </Section>
@@ -101,7 +102,8 @@ export function GuideContent({ stickyTop = "lg:top-24" }: { stickyTop?: string }
                 <li>Foreign currency: enter the amount as on the statement and the exchange rate used; the rupee figure is worked out.</li>
                 <li>Every change is kept in the line&apos;s history, including deletions.</li>
               </ul>
-              <p>Totals are shown by month, department, page, type, song (split by platform) and top 5 sources. An assistant connected through <b>Connect AI</b> can read the same totals for the Monday weekly and the 1st-of-month update.</p>
+              <p><b>Costs</b> work the same way (recording, mixing, mastering, artist fees, video, ads, influencers, design…): Committed → Invoiced → Paid, each with its bill or invoice.</p>
+              <p><b>Profit</b> shows income minus costs per song and per month, and the cash so far (money received minus money paid). Totals are also shown by month, department, page, type, song (split by platform) and top 5 sources. An assistant connected through <b>Connect AI</b> can read the same figures for the Monday weekly and the 1st-of-month update.</p>
             </Section>
 
             <Section id="files" title="Files & Google Drive">

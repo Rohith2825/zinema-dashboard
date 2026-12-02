@@ -5,7 +5,7 @@ import { SITE_URL } from "@/lib/site";
 import { aiConfigured } from "@/lib/audit/ai";
 import { PerformanceError, latestMetrics, pullYouTube, youtubeConfigured } from "@/lib/performance";
 import { buildStandup } from "@/lib/standup";
-import { departmentLabel, fetchRevenue, isMonth, monthLabel, sourceLabel, summarise, type Bucket, type RevenueFilter } from "@/lib/revenue";
+import { departmentLabel, fetchLedger, fetchRevenue, isMonth, monthLabel, profitByMonth, profitBySong, profitTotal, sourceLabel, summarise, typeLabel, type Bucket, type RevenueFilter } from "@/lib/revenue";
 import { AuditError, draftCaptions, readLyrics, runAudit } from "@/lib/audit/run";
 import { spotifyConfigured, syncSpotify } from "@/lib/spotify";
 import { FORMAT_PLATFORMS, KIND_LABEL, PLATFORM_LABEL, STAGES } from "@/lib/types";
@@ -797,13 +797,47 @@ export const TOOLS: Tool[] = [
       return {
         months: `${monthLabel(f.from)} to ${monthLabel(f.to)}`,
         lines: rows.slice(0, 500).map((r) => ({
-          month: r.period_month.slice(0, 7), paid_by: r.counterparty, type: sourceLabel(r.source_type), department: departmentLabel(r.department),
+          month: r.period_month.slice(0, 7), paid_by: r.party, type: sourceLabel(r.type), department: departmentLabel(r.department),
           page: r.page?.name, song: r.song ? `${r.song.code} ${r.song.title}` : null, status: r.status,
           amount: r.amount, currency: r.currency, fx_rate: r.fx_rate, amount_inr: r.amount_inr,
-          reference_no: r.reference_no, received_on: r.received_on, proof: r.proof_url, notes: r.notes,
+          reference_no: r.reference_no, received_on: r.date, proof: r.proof_url, notes: r.notes,
         })),
         truncated: rows.length > 500 || undefined,
       };
+    },
+  },
+  {
+    name: "costs_summary",
+    title: "Costs summary",
+    description:
+      "Zinema's recorded costs (recording, mixing, mastering, artist fees, video, ads, influencers, design...) for a span of months, in rupees: totals by stage (committed, invoiced, paid) and split by month, type, department, page, song and top 5 payees, plus the lines. Admins and owners only. Report the amounts exactly; never estimate.",
+    inputSchema: { type: "object", properties: { from: s("First month, YYYY-MM (default: this month)"), to: s("Last month, YYYY-MM (default: same as from)"), code: s("Only this song (optional)"), page: s("Only this page (optional)") } },
+    readOnly: true,
+    async run(ctx, a) {
+      const f = await revenueFilter(ctx, a);
+      const rows = await fetchLedger(ctx.supabase, "cost", f);
+      const sum = summarise(rows);
+      const b = (x: Bucket) => ({ label: x.label, committed: x.expected, invoiced: x.invoiced, paid: x.received, total: x.total, lines: x.lines });
+      return {
+        months: `${monthLabel(f.from)} to ${monthLabel(f.to)}`, currency: "INR", totals: b(sum.totals),
+        by_month: sum.byMonth.map(b), by_type: sum.bySource.map(b), by_department: sum.byDepartment.map(b), by_page: sum.byPage.map(b),
+        by_song: sum.bySong.map(b), top_5_payees: sum.topSources.map(b),
+        lines: rows.slice(0, 300).map((r) => ({ month: r.period_month.slice(0, 7), paid_to: r.party, type: typeLabel("cost", r.type), song: r.song ? `${r.song.code} ${r.song.title}` : null, status: r.status, amount_inr: r.amount_inr, reference_no: r.reference_no, paid_on: r.date })),
+        note: rows.length ? undefined : "No costs are recorded for these months yet.",
+      };
+    },
+  },
+  {
+    name: "profit_summary",
+    title: "Profit per song",
+    description: "Income minus costs for a span of months, in rupees: the overall total, per month, and per song (highest profit first), plus cash so far (money received minus money paid). Admins and owners only. Income or costs not linked to a song count in the totals but in no song.",
+    inputSchema: { type: "object", properties: { from: s("First month, YYYY-MM (default: this month)"), to: s("Last month, YYYY-MM (default: same as from)"), code: s("Only this song (optional)"), page: s("Only this page (optional)") } },
+    readOnly: true,
+    async run(ctx, a) {
+      const f = await revenueFilter(ctx, a);
+      const [income, costs] = await Promise.all([fetchLedger(ctx.supabase, "income", f), fetchLedger(ctx.supabase, "cost", f)]);
+      const p = ({ key: _k, ...x }: { key: string; label: string; income: number; received: number; costs: number; paid: number; profit: number; cash: number }) => (void _k, x);
+      return { months: `${monthLabel(f.from)} to ${monthLabel(f.to)}`, currency: "INR", total: p(profitTotal(income, costs)), by_month: profitByMonth(income, costs).map(p), by_song: profitBySong(income, costs).map(p) };
     },
   },
   // ───────────── Audits & captions ─────────────
@@ -829,7 +863,7 @@ export const TOOLS: Tool[] = [
   {
     name: "get_lyrics",
     title: "Read a song's lyrics",
-    description: "The text of a song's lyric file (the approved version if there is one, otherwise the newest), with its version id. Use it before reviewing lyrics or writing captions.",
+    description: "The text of a song's lyric file (the approved version if there is one, otherwise the newest), with its version id. Use it before reviewing lyrics or writing captions. To review a lyric, use Zinema's A&R rubric: as Chief A&R, songwriter and lead lyricist, with candour and no flattery, score 1–10 (1–5 needs major rework, 6 rough draft, 7–8 release-ready with polish, 9 standout, 10 timeless) on A&R (core intent & emotion; mass appeal, time-to-hook and a 15–30 s reel moment; sonic identity), Songwriter (structure & pacing; prosody & phrasing; narrative arc; originality & imagery) and Lead Lyricist (language, word choice & script accuracy; singability & breathing room; rhythm, syllables & rhyme; emotional truth), give an overall score, then a gap analysis: exact weak lines with concrete rewrites in the lyric's own script. Say when a criterion needs the audio. Save it with record_audit (skill lyric-review), one finding per criterion.",
     inputSchema: { type: "object", properties: { code: CODE }, required: ["code"] },
     readOnly: true,
     async run(ctx, a) {

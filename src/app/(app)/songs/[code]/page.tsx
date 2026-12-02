@@ -15,7 +15,8 @@ import { AuditPanel, type AuditRun } from "@/components/audit-panel";
 import { IsrcBreakdown, IsrcRules, readIsrc } from "@/components/isrc-key";
 import { CaptionsPanel, type CaptionSet } from "@/components/captions-panel";
 import { latestMetrics, youtubeConfigured } from "@/lib/performance";
-import { REVENUE_COLS, groupBy, inr, monthLabel, statusLabel, type RevenueRow } from "@/lib/revenue";
+import { COST_COLS, REVENUE_COLS, groupBy, inr, monthLabel, profitTotal, statusLabel, toLedger, typeLabel } from "@/lib/revenue";
+import { linkSongVersion, unlinkSongVersion } from "@/app/actions";
 import { folderUrl } from "@/lib/site";
 import { coverSrc } from "@/lib/drive";
 import { Badge, Empty, OwnershipTag, PageDot, VERSION_LABEL, VERSION_TONE, pageShort, type Tone } from "@/components/ui";
@@ -63,12 +64,12 @@ async function Song({ params }: Pick<PageProps<"/songs/[code]">, "params">) {
 
   const { data: song } = await db
     .from("songs")
-    .select("id, code, title, isrc, artists, cover_url, cover_image_url, spotify_url, duration_ms, ownership, drive_folder_id, page_id, current_stage, planned_release_date, metadata, page:pages(name, slug, code_prefix)")
+    .select("id, code, title, isrc, version_of, artists, cover_url, cover_image_url, spotify_url, duration_ms, ownership, drive_folder_id, page_id, current_stage, planned_release_date, metadata, page:pages(name, slug, code_prefix)")
     .eq("code", decodeURIComponent(code).toUpperCase())
     .maybeSingle();
   if (!song) notFound();
 
-  const [delivR, creditsR, distR, slotsR, tasksR, commentsR, activityR, peopleR, rightsR, formatsR, typesR, captionsR, metrics, revenueR] = await Promise.all([
+  const [delivR, creditsR, distR, slotsR, tasksR, commentsR, activityR, peopleR, rightsR, formatsR, typesR, captionsR, metrics, revenueR, costR, versionsR] = await Promise.all([
     db.from("deliverables")
       .select("id, stage, kind, slot, required, assignee_id, checker_id, due_at, deliverable_versions(id, version, status, drive_url, note, submitted_at, submitted_by, reviews(decision, comments, reviewer_id, created_at), audit_runs(verdict, skill, findings, report_md, created_at))")
       .eq("song_id", song.id).order("kind").order("slot"),
@@ -87,6 +88,8 @@ async function Song({ params }: Pick<PageProps<"/songs/[code]">, "params">) {
     db.from("song_captions").select("captions, created_at, created_by, created_via").eq("song_id", song.id).order("created_at", { ascending: false }).limit(1),
     latestMetrics(db, song.id),
     s.isAdmin || s.isOwner ? db.from("revenue_entries").select(REVENUE_COLS).eq("song_id", song.id).order("period_month", { ascending: false }) : Promise.resolve({ data: null }),
+    s.isAdmin || s.isOwner ? db.from("cost_entries").select(COST_COLS).eq("song_id", song.id).order("period_month", { ascending: false }) : Promise.resolve({ data: null }),
+    db.from("songs").select("id, code, title, version_of, current_stage").or(`id.eq.${song.version_of ?? song.id},version_of.eq.${song.version_of ?? song.id}`).order("created_at"),
   ]);
 
   const people = (peopleR.data ?? []) as Profile[];
@@ -206,6 +209,44 @@ async function Song({ params }: Pick<PageProps<"/songs/[code]">, "params">) {
             songId={song.id} formats={formats} types={types} deliverables={allDeliverables} people={people}
             s={s} canWork={canWork} canCheck={canCheck} who={who}
           />
+
+          {/* Versions of the same song (remix, lofi, another language...) */}
+          {(() => {
+            const group = ((versionsR.data ?? []) as { id: string; code: string; title: string; version_of: string | null; current_stage: string }[]).filter((v) => v.id !== song.id);
+            if (!group.length && !canWork) return null;
+            return (
+              <section className="card p-5 md:p-6">
+                <h2 className="eyebrow mb-1">Versions</h2>
+                <p className="mb-3 text-xs text-muted">Other recordings of the same song: a remix, lofi, unplugged or another-language version. Each keeps its own ISRC, files and release date.</p>
+                {group.length > 0 ? (
+                  <ul className="mb-3 space-y-1.5 text-sm">
+                    {group.map((v) => (
+                      <li key={v.id} className="flex flex-wrap items-center gap-2">
+                        <Link href={`/songs/${v.code}`} className="hover:underline"><span className="font-mono text-xs text-muted">{v.code}</span> {v.title}</Link>
+                        <Badge>{stageLabel(v.current_stage)}</Badge>
+                        {!v.version_of && <span className="text-xs text-muted">first song of the group</span>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="mb-3 text-sm text-muted">Not linked to any other song.</p>}
+                {canWork && (
+                  <div className="flex flex-wrap items-start gap-3">
+                    <ActionForm action={linkSongVersion} resetOnSuccess className="flex flex-wrap gap-2">
+                      <input type="hidden" name="song_id" value={song.id} />
+                      <input name="of_code" required placeholder="Other song's code, e.g. TAM-0025" className="input w-60 font-mono uppercase" />
+                      <Submit className="btn-ghost">Link as versions</Submit>
+                    </ActionForm>
+                    {group.length > 0 && (
+                      <ActionForm action={unlinkSongVersion} confirm="Take this song out of the group?">
+                        <input type="hidden" name="song_id" value={song.id} />
+                        <Submit className="btn-ghost">Remove this song from the group</Submit>
+                      </ActionForm>
+                    )}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
           {/* Comments */}
           <section className="card p-5 md:p-6">
@@ -382,21 +423,34 @@ async function Song({ params }: Pick<PageProps<"/songs/[code]">, "params">) {
                 </p>
               </> },
               ...(revenueR.data ? [{ key: "revenue", label: "Revenue", node: (() => {
-                const rows = (revenueR.data as unknown as RevenueRow[]).map((r) => ({ ...r, amount_inr: Number(r.amount_inr) }));
-                const platforms = groupBy(rows, (r) => r.counterparty.trim().toLowerCase(), (_, r) => r.counterparty.trim()).sort((a, b) => b.total - a.total);
-                const received = rows.filter((r) => r.status === "received").reduce((n, r) => n + r.amount_inr, 0);
-                const all = rows.reduce((n, r) => n + r.amount_inr, 0);
+                const income = (revenueR.data as unknown as Record<string, unknown>[]).map((r) => toLedger("income", r));
+                const costs = ((costR.data ?? []) as unknown as Record<string, unknown>[]).map((r) => toLedger("cost", r));
+                const t = profitTotal(income, costs);
+                const platforms = groupBy(income, (r) => r.party.trim().toLowerCase(), (_, r) => r.party.trim()).sort((a, b) => b.total - a.total);
+                const spend = groupBy(costs, (r) => r.type, (k) => typeLabel("cost", k)).sort((a, b) => b.total - a.total);
                 return <>
-                  {rows.length === 0 ? <Empty>No income recorded for this song yet.</Empty> : <>
-                    <p className="text-sm"><span className="text-2xl font-semibold tabular-nums text-emerald-700">{inr(received)}</span> <span className="text-muted">received of {inr(all)} recorded</span></p>
-                    <ul className="mt-3 divide-y divide-black/[0.06] text-sm">
-                      {platforms.map((b) => <li key={b.key} className="flex justify-between gap-3 py-2"><span className="truncate">{b.label}</span><span className="tabular-nums">{inr(b.total)}{b.received !== b.total && <span className="text-xs text-muted"> ({inr(b.received)} received)</span>}</span></li>)}
-                    </ul>
+                  {income.length + costs.length === 0 ? <Empty>No income or costs recorded for this song yet.</Empty> : <>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[["Income", t.income, ""], ["Costs", t.costs, ""], ["Profit", t.profit, t.profit < 0 ? "text-red-700" : "text-emerald-700"]].map(([k, v, c]) => (
+                        <div key={k as string} className="tile p-3"><p className="eyebrow">{k}</p><p className={`mt-0.5 text-lg font-semibold tabular-nums ${c}`}>{inr(v as number)}</p></div>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-xs text-muted">Received {inr(t.received)} · paid out {inr(t.paid)} · cash so far {inr(t.cash)}</p>
+                    {platforms.length > 0 && <><p className="eyebrow mt-4">Income by platform</p>
+                      <ul className="mt-1 divide-y divide-black/[0.06] text-sm">
+                        {platforms.map((b) => <li key={b.key} className="flex justify-between gap-3 py-2"><span className="truncate">{b.label}</span><span className="tabular-nums">{inr(b.total)}{b.received !== b.total && <span className="text-xs text-muted"> ({inr(b.received)} received)</span>}</span></li>)}
+                      </ul></>}
+                    {spend.length > 0 && <><p className="eyebrow mt-4">Costs by type</p>
+                      <ul className="mt-1 divide-y divide-black/[0.06] text-sm">
+                        {spend.map((b) => <li key={b.key} className="flex justify-between gap-3 py-2"><span className="truncate">{b.label}</span><span className="tabular-nums">{inr(b.total)}</span></li>)}
+                      </ul></>}
                     <ul className="mt-3 space-y-1 text-xs text-muted">
-                      {rows.slice(0, 8).map((r) => <li key={r.id}>{monthLabel(r.period_month)} · {r.counterparty} · {statusLabel(r.status)} · {inr(r.amount_inr)}</li>)}
+                      {[...income, ...costs].sort((a, b) => b.period_month.localeCompare(a.period_month)).slice(0, 8).map((r) => <li key={r.id}>{monthLabel(r.period_month)} · {r.kind === "income" ? "in" : "out"} · {r.party} · {statusLabel(r.status)} · {inr(r.amount_inr)}</li>)}
                     </ul>
                   </>}
-                  <Link href={`/revenue?song=${song.code}&from=2020-01&to=2099-12`} className="btn-ghost mt-3 inline-flex">Open in Revenue</Link>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Link href={`/revenue?view=profit&song=${song.code}&from=2020-01&to=2099-12`} className="btn-ghost">Open in Revenue</Link>
+                  </div>
                   <p className="mt-2 text-xs text-muted">Only admins and owners see this tab.</p>
                 </>;
               })() }] : []),

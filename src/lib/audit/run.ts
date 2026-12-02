@@ -14,7 +14,7 @@ import { NotWavError, analyzeWav } from "./wav";
 export const AUDIT_FOR: Partial<Record<DeliverableKind, { skill: string; label: string }>> = {
   master_wav: { skill: "mix-audit@1.0", label: "Mix audit" },
   artwork: { skill: "artwork-audit@1.0", label: "Artwork audit" },
-  lyrics: { skill: "lyric-review@1.0", label: "Lyric review" },
+  lyrics: { skill: "lyric-review@2.0", label: "Lyric review" },
   carousel: { skill: "carousel-audit@1.0", label: "Carousel audit" },
   vertical: { skill: "video-audit@1.0", label: "Video audit" },
   lyric_video: { skill: "video-audit@1.0", label: "Video audit" },
@@ -121,24 +121,45 @@ async function lyricReview(fileId: string, ctx: SongContext): Promise<Omit<Audit
   if ("text" in lyrics && lyrics.text.trim().length < 40) throw new AuditError("That file has almost no text in it. Check it's the lyric.");
   const stats = "text" in lyrics ? lyricStats(lyrics.text) : null;
   const r = await reviewLyrics(lyrics, ctx, stats ?? undefined);
-  const scored = (check: string, score: number, note: string): Finding => ({ check, status: score >= 7 ? "pass" : "warn", value: `${Math.round(score)}/10`, target: "7/10 or more", ...(score < 7 ? { fix: note } : {}) });
+  // Calibration: 1–5 rework (fail), 6 rough draft (warn), 7–8 release-ready with polish, 9–10 standout (pass).
+  const status = (n: number): Status => (n >= 7 ? "pass" : n >= 6 ? "warn" : "fail");
+  const band = (n: number) => (n >= 10 ? "timeless" : n >= 9 ? "standout" : n >= 7 ? "release-ready, polish" : n >= 6 ? "rough draft" : "needs major rework");
+  const c = (lens: string, name: string, x: { score: number; note: string; from_text_only: boolean }): Finding => ({
+    check: `${lens} · ${name}`, status: status(x.score), value: `${Math.round(x.score)}/10${x.from_text_only ? " (from the words only)" : ""}`,
+    target: "7/10 or more", ...(x.score < 7 ? { fix: x.note } : {}),
+  });
   const findings: Finding[] = [
-    scored("Hook", r.hook.score, r.hook.note),
-    scored("Singability", r.singability.score, r.singability.note),
-    scored("Wordplay", r.wordplay.score, r.wordplay.note),
-    scored("Short-video fit", r.short_video_fit.score, r.short_video_fit.note),
+    { check: "Overall", status: status(r.overall), value: `${Math.round(r.overall)}/10 · ${band(r.overall)}`, target: "7/10 or more" },
+    c("A&R", "Core intent & emotion", r.ar.core_intent),
+    c("A&R", "Mass appeal & short-form cut", r.ar.mass_appeal),
+    c("A&R", "Sonic identity", r.ar.sonic_identity),
+    c("Songwriter", "Structure & pacing", r.songwriter.structure),
+    c("Songwriter", "Prosody & phrasing", r.songwriter.prosody),
+    c("Songwriter", "Narrative arc", r.songwriter.narrative),
+    c("Songwriter", "Originality & imagery", r.songwriter.originality),
+    c("Lyricist", "Language & script", r.lyricist.language_craft),
+    c("Lyricist", "Singability & breathing room", r.lyricist.singability),
+    c("Lyricist", "Rhythm, syllables & rhyme", r.lyricist.rhythm_rhyme),
+    c("Lyricist", "Emotional truth", r.lyricist.emotional_truth),
     { check: "Sensitivity", status: r.sensitivity.status, value: r.sensitivity.status === "pass" ? "nothing found" : r.sensitivity.note, target: "nothing that could offend or copy", ...(r.sensitivity.status !== "pass" ? { fix: r.sensitivity.note } : {}) },
   ];
   if (stats) findings.push({ check: "Length", status: "info", value: `${stats.lines} lines, ${stats.words} words${stats.most_repeated_line ? `; most repeated line sung ${stats.repeats}×` : ""}`, target: "for information" });
-  const quote = (s: string) => s.split("\n").map((l) => `> ${l}`).join("\n");
+  const quote = (t: string) => t.split("\n").map((l) => `> ${l}`).join("\n");
   const notes = [
     `### Reviewer's note\n${r.summary}`,
-    `### Strongest line\n${quote(r.hook.line)}`,
-    `### Best 15 seconds for a reel\n${quote(r.short_video_fit.best_15_seconds)}`,
-    r.alternative_hooks.length ? `### Other hook ideas\n${r.alternative_hooks.map((h) => `- ${h}`).join("\n")}` : "",
-    r.suggestions.length ? `### Suggestions\n${r.suggestions.map((h) => `- ${h}`).join("\n")}` : "",
+    `### Strongest line\n${quote(r.hook_line)}`,
+    `### Reel / short moment\n${quote(r.reel_moment)}`,
+    r.gaps.length ? `### Gap analysis & 10/10 fixes\n${r.gaps.map((g) => `- **${g.where.replace(/\n/g, " / ")}**: ${g.problem} Fix: ${g.fix.replace(/\n/g, " / ")}`).join("\n")}` : "",
   ].filter(Boolean).join("\n\n");
-  return { verdict: verdictOf(findings), findings, metrics: { ...(stats ?? {}), language: r.language, scores: { hook: r.hook.score, singability: r.singability.score, wordplay: r.wordplay.score, short_video_fit: r.short_video_fit.score } }, report_md: reportMd("Lyric review", findings, notes) };
+  const scores = {
+    overall: r.overall,
+    ar: { core_intent: r.ar.core_intent.score, mass_appeal: r.ar.mass_appeal.score, sonic_identity: r.ar.sonic_identity.score },
+    songwriter: { structure: r.songwriter.structure.score, prosody: r.songwriter.prosody.score, narrative: r.songwriter.narrative.score, originality: r.songwriter.originality.score },
+    lyricist: { language_craft: r.lyricist.language_craft.score, singability: r.lyricist.singability.score, rhythm_rhyme: r.lyricist.rhythm_rhyme.score, emotional_truth: r.lyricist.emotional_truth.score },
+  };
+  // The overall score decides the verdict; single weak criteria show as their own warnings.
+  const verdict = r.overall >= 7 ? (findings.some((f) => f.status === "fail") ? "warn" : verdictOf(findings) === "fail" ? "warn" : verdictOf(findings)) : r.overall >= 6 ? "warn" : "fail";
+  return { verdict, findings, metrics: { ...(stats ?? {}), language: r.language, scores, rubric: "zinema-ar@1" }, report_md: reportMd("Lyric review", findings, notes, verdict) };
 }
 
 async function carouselAudit(fileId: string, rules: object | null, ctx: SongContext): Promise<Omit<AuditResult, "skill">> {

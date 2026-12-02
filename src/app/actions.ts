@@ -12,7 +12,7 @@ import { spotifyConfigured, syncSpotify } from "@/lib/spotify";
 import { PerformanceError, pullYouTube } from "@/lib/performance";
 import { RULE_GROUPS } from "@/lib/audit/rules-spec";
 import { sendTeamEmails, teamEmail } from "@/lib/email";
-import { DEPARTMENTS, REVENUE_STATUSES, SOURCE_TYPES, isMonth } from "@/lib/revenue";
+import { DEPARTMENTS, LEDGER, isMonth, type Kind } from "@/lib/revenue";
 
 async function ctx() {
   const supabase = await createClient();
@@ -768,33 +768,35 @@ export async function sendTeamMessage(_: ActionState, fd: FormData): Promise<Act
   return { ok: `Sent. ${inbox}${emailed.length ? ` and was emailed to ${emailed.length}` : ""}.${people.length - emailed.length ? ` ${people.length - emailed.length} have emails switched off.` : ""}` };
 }
 
-// ─────────── Revenue (admins and owners) ───────────
-const REVENUE_ERRORS: [string, string][] = [
-  ["revenue_has_source", "Add the statement or invoice number, or a link to the statement. Amounts must come from a statement or invoice, never an estimate."],
-  ["revenue_invoiced_ref", "An invoiced line needs the invoice number."],
+// ─────────── Money: income and costs (admins and owners) ───────────
+const MONEY_ERRORS: [string, string][] = [
+  ["_has_source", "Add the statement, bill or invoice number, or a link to it. Amounts must come from a document, never an estimate."],
+  ["_invoiced_ref", "An invoiced line needs the invoice number."],
   ["revenue_received", "A received line needs the date it arrived and a link to the proof (bank or platform statement)."],
-  ["revenue_inr_rate", "For INR the exchange rate is always 1."],
-  ["row-level security", "Only admins and owners can add or change revenue."],
+  ["cost_paid", "A paid line needs the date it was paid and a link to the proof (bank entry or receipt)."],
+  ["_inr_rate", "For INR the exchange rate is always 1."],
+  ["row-level security", "Only admins and owners can add or change money records."],
 ];
 
-/** Adds or edits one income line. The database checks the rules again and keeps the history. */
-export async function saveRevenue(_: ActionState, fd: FormData): Promise<ActionState> {
+/** Adds or edits one income or cost line. The database checks the rules again and keeps the history. */
+async function saveMoney(kind: Kind, fd: FormData): Promise<ActionState> {
   const { supabase, uid } = await ctx();
+  const L = LEDGER[kind];
   const id = str(fd, "id");
   const month = str(fd, "period_month");
-  if (!isMonth(month)) return fail("Choose the month the income is for.");
+  if (!isMonth(month)) return fail(`Choose the month the ${L.noun} is for.`);
   const amount = Number((str(fd, "amount") ?? "").replace(/,/g, ""));
-  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1e11) return fail("Enter the amount as written on the statement or invoice.");
+  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1e11) return fail("Enter the amount as written on the statement, bill or invoice.");
   const currency = (str(fd, "currency") ?? "INR").toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) return fail("Currency must be a 3-letter code such as INR or USD.");
   const fx = currency === "INR" ? 1 : Number(str(fd, "fx_rate") ?? NaN);
   if (!Number.isFinite(fx) || fx <= 0) return fail(`Enter the exchange rate used to turn ${currency} into rupees (from the bank or statement).`);
-  const source = str(fd, "source_type"), department = str(fd, "department"), status = str(fd, "status") ?? "expected";
-  if (!SOURCE_TYPES.some((x) => x.key === source)) return fail("Choose the type of income.");
+  const type = str(fd, "type"), department = str(fd, "department"), status = str(fd, "status") ?? L.statuses[0].key;
+  if (!L.types.some((x) => x.key === type)) return fail("Choose the type.");
   if (!DEPARTMENTS.some((x) => x.key === department)) return fail("Choose the department.");
-  if (!REVENUE_STATUSES.some((x) => x.key === status)) return fail("Choose a status.");
-  const counterparty = str(fd, "counterparty");
-  if (!counterparty || counterparty.length < 2) return fail("Who paid or will pay? (platform, brand or client)");
+  if (!L.statuses.some((x) => x.key === status)) return fail("Choose a status.");
+  const party = str(fd, "party");
+  if (!party || party.length < 2) return fail(kind === "income" ? "Who paid or will pay? (platform, brand or client)" : "Who was paid? (studio, artist, vendor)");
   const proof = str(fd, "proof_url");
   if (proof && !/^https:\/\//.test(proof)) return fail("The proof must be a link starting with https:// (for example a Drive link).");
 
@@ -807,27 +809,72 @@ export async function saveRevenue(_: ActionState, fd: FormData): Promise<ActionS
     songId = song.id as string;
     pageId ??= song.page_id as string;
   }
-  if (!pageId) return fail("Choose the page this income belongs to.");
+  if (!pageId) return fail("Choose the page this belongs to.");
 
   const row = {
-    period_month: `${month}-01`, amount, currency, fx_rate: fx, source_type: source, department, status,
-    page_id: pageId, song_id: songId, counterparty, reference_no: str(fd, "reference_no"), proof_url: proof,
-    received_on: str(fd, "received_on"), notes: str(fd, "notes"),
+    period_month: `${month}-01`, amount, currency, fx_rate: fx, [L.typeCol]: type, department, status,
+    page_id: pageId, song_id: songId, [L.partyCol]: party, reference_no: str(fd, "reference_no"), proof_url: proof,
+    [L.dateCol]: str(fd, "date"), notes: str(fd, "notes"),
   };
   const res = id
-    ? await supabase.from("revenue_entries").update(row).eq("id", id).select("id")
-    : await supabase.from("revenue_entries").insert({ ...row, entered_by: uid }).select("id");
-  if (res.error) return fail(REVENUE_ERRORS.find(([k]) => res.error!.message.includes(k))?.[1] ?? friendly(res.error));
-  if (!res.data?.length) return fail("Only admins and owners can add or change revenue.");
+    ? await supabase.from(L.table).update(row).eq("id", id).select("id")
+    : await supabase.from(L.table).insert({ ...row, entered_by: uid }).select("id");
+  if (res.error) return fail(MONEY_ERRORS.find(([k]) => res.error!.message.includes(k))?.[1] ?? friendly(res.error));
+  if (!res.data?.length) return fail("Only admins and owners can add or change money records.");
   refresh();
   return { ok: id ? "Saved. The change is kept in the history." : "Added." };
 }
 
-export async function deleteRevenue(_: ActionState, fd: FormData): Promise<ActionState> {
+async function deleteMoney(kind: Kind, fd: FormData): Promise<ActionState> {
   const { supabase } = await ctx();
-  const { data, error } = await supabase.from("revenue_entries").delete().eq("id", str(fd, "id") ?? "").select("id");
+  const { data, error } = await supabase.from(LEDGER[kind].table).delete().eq("id", str(fd, "id") ?? "").select("id");
   if (error) return fail(friendly(error));
-  if (!data?.length) return fail("Only admins and owners can delete revenue.");
+  if (!data?.length) return fail("Only admins and owners can delete money records.");
   refresh();
   return { ok: "Deleted. A copy is kept in the history." };
+}
+
+export async function saveRevenue(_: ActionState, fd: FormData) { return saveMoney("income", fd); }
+export async function saveCost(_: ActionState, fd: FormData) { return saveMoney("cost", fd); }
+export async function deleteRevenue(_: ActionState, fd: FormData) { return deleteMoney("income", fd); }
+export async function deleteCost(_: ActionState, fd: FormData) { return deleteMoney("cost", fd); }
+
+// ─────────── Song versions ───────────
+/** Marks a song as a version of another (remix, lofi, another language...). The database keeps each group flat. */
+export async function linkSongVersion(_: ActionState, fd: FormData): Promise<ActionState> {
+  const { supabase } = await ctx();
+  const songId = str(fd, "song_id");
+  const code = str(fd, "of_code")?.toUpperCase();
+  if (!songId || !code) return fail("Type the code of the other song, e.g. TAM-0025.");
+  const { data: other } = await supabase.from("songs").select("id").eq("code", code).maybeSingle();
+  if (!other) return fail(`No song with the code ${code}.`);
+  const { error } = await supabase.from("songs").update({ version_of: other.id }).eq("id", songId);
+  if (error) return fail(/version|itself|exist/.test(error.message) ? error.message : friendly(error));
+  refresh();
+  return { ok: "Linked as versions of the same song." };
+}
+
+/** Takes a song out of its group. If it was the first song of the group, the next one takes its place. */
+export async function unlinkSongVersion(_: ActionState, fd: FormData): Promise<ActionState> {
+  const { supabase } = await ctx();
+  const songId = str(fd, "song_id");
+  const { data: song } = await supabase.from("songs").select("id, version_of").eq("id", songId ?? "").maybeSingle();
+  if (!song) return fail("Song not found.");
+  if (song.version_of) {
+    const { error } = await supabase.from("songs").update({ version_of: null }).eq("id", song.id);
+    if (error) return fail(friendly(error));
+  } else {
+    const { data: versions } = await supabase.from("songs").select("id").eq("version_of", song.id).order("created_at");
+    const [next, ...rest] = versions ?? [];
+    if (next) {
+      const a = await supabase.from("songs").update({ version_of: null }).eq("id", next.id);
+      if (a.error) return fail(friendly(a.error));
+      if (rest.length) {
+        const b = await supabase.from("songs").update({ version_of: next.id }).in("id", rest.map((r) => r.id));
+        if (b.error) return fail(friendly(b.error));
+      }
+    }
+  }
+  refresh();
+  return { ok: "Removed from the group." };
 }

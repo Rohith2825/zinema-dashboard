@@ -122,9 +122,9 @@ export function judgeArtwork(m: ArtMetrics, rules: Partial<ArtRules> | null): Fi
 const ICON: Record<Status, string> = { pass: "✅", warn: "⚠️", fail: "❌", info: "ℹ️" };
 
 /** A short written report, saved with the audit so it reads the same in the dashboard and in Claude. */
-export function reportMd(title: string, findings: Finding[], notes?: string): string {
+export function reportMd(title: string, findings: Finding[], notes?: string, verdict?: Verdict): string {
   const fixes = findings.filter((f) => f.fix);
-  const v = verdictOf(findings);
+  const v = verdict ?? verdictOf(findings);
   const lines = [
     `## ${title}: ${v === "pass" ? "ready" : v === "warn" ? "usable, with things to look at" : "needs fixing"}`,
     "",
