@@ -15,6 +15,7 @@ import { AuditPanel, type AuditRun } from "@/components/audit-panel";
 import { IsrcBreakdown, IsrcRules, readIsrc } from "@/components/isrc-key";
 import { CaptionsPanel, type CaptionSet } from "@/components/captions-panel";
 import { latestMetrics, youtubeConfigured } from "@/lib/performance";
+import { REVENUE_COLS, groupBy, inr, monthLabel, statusLabel, type RevenueRow } from "@/lib/revenue";
 import { folderUrl } from "@/lib/site";
 import { coverSrc } from "@/lib/drive";
 import { Badge, Empty, OwnershipTag, PageDot, VERSION_LABEL, VERSION_TONE, pageShort, type Tone } from "@/components/ui";
@@ -67,7 +68,7 @@ async function Song({ params }: Pick<PageProps<"/songs/[code]">, "params">) {
     .maybeSingle();
   if (!song) notFound();
 
-  const [delivR, creditsR, distR, slotsR, tasksR, commentsR, activityR, peopleR, rightsR, formatsR, typesR, captionsR, metrics] = await Promise.all([
+  const [delivR, creditsR, distR, slotsR, tasksR, commentsR, activityR, peopleR, rightsR, formatsR, typesR, captionsR, metrics, revenueR] = await Promise.all([
     db.from("deliverables")
       .select("id, stage, kind, slot, required, assignee_id, checker_id, due_at, deliverable_versions(id, version, status, drive_url, note, submitted_at, submitted_by, reviews(decision, comments, reviewer_id, created_at), audit_runs(verdict, skill, findings, report_md, created_at))")
       .eq("song_id", song.id).order("kind").order("slot"),
@@ -85,6 +86,7 @@ async function Song({ params }: Pick<PageProps<"/songs/[code]">, "params">) {
     db.from("format_types").select("kind, label, stage, position").order("position"),
     db.from("song_captions").select("captions, created_at, created_by, created_via").eq("song_id", song.id).order("created_at", { ascending: false }).limit(1),
     latestMetrics(db, song.id),
+    s.isAdmin || s.isOwner ? db.from("revenue_entries").select(REVENUE_COLS).eq("song_id", song.id).order("period_month", { ascending: false }) : Promise.resolve({ data: null }),
   ]);
 
   const people = (peopleR.data ?? []) as Profile[];
@@ -379,6 +381,25 @@ async function Song({ params }: Pick<PageProps<"/songs/[code]">, "params">) {
                   Instagram and other numbers can be saved by Claude or ChatGPT through Connect.
                 </p>
               </> },
+              ...(revenueR.data ? [{ key: "revenue", label: "Revenue", node: (() => {
+                const rows = (revenueR.data as unknown as RevenueRow[]).map((r) => ({ ...r, amount_inr: Number(r.amount_inr) }));
+                const platforms = groupBy(rows, (r) => r.counterparty.trim().toLowerCase(), (_, r) => r.counterparty.trim()).sort((a, b) => b.total - a.total);
+                const received = rows.filter((r) => r.status === "received").reduce((n, r) => n + r.amount_inr, 0);
+                const all = rows.reduce((n, r) => n + r.amount_inr, 0);
+                return <>
+                  {rows.length === 0 ? <Empty>No income recorded for this song yet.</Empty> : <>
+                    <p className="text-sm"><span className="text-2xl font-semibold tabular-nums text-emerald-700">{inr(received)}</span> <span className="text-muted">received of {inr(all)} recorded</span></p>
+                    <ul className="mt-3 divide-y divide-black/[0.06] text-sm">
+                      {platforms.map((b) => <li key={b.key} className="flex justify-between gap-3 py-2"><span className="truncate">{b.label}</span><span className="tabular-nums">{inr(b.total)}{b.received !== b.total && <span className="text-xs text-muted"> ({inr(b.received)} received)</span>}</span></li>)}
+                    </ul>
+                    <ul className="mt-3 space-y-1 text-xs text-muted">
+                      {rows.slice(0, 8).map((r) => <li key={r.id}>{monthLabel(r.period_month)} · {r.counterparty} · {statusLabel(r.status)} · {inr(r.amount_inr)}</li>)}
+                    </ul>
+                  </>}
+                  <Link href={`/revenue?song=${song.code}&from=2020-01&to=2099-12`} className="btn-ghost mt-3 inline-flex">Open in Revenue</Link>
+                  <p className="mt-2 text-xs text-muted">Only admins and owners see this tab.</p>
+                </>;
+              })() }] : []),
               { key: "tasks", label: "Tasks", count: (tasksR.data ?? []).filter((t) => t.status !== "done").length, node: <>
             <ul className="mb-3 space-y-1 text-sm">
               {(tasksR.data ?? []).map((t) => (

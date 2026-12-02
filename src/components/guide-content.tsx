@@ -10,6 +10,7 @@ const SECTIONS = [
   ["pipeline", "How a song moves"],
   ["formats", "Formats & publishing"],
   ["isrc", "ISRC numbers"],
+  ["revenue", "Revenue"],
   ["files", "Files & Google Drive"],
   ["attendance", "Attendance"],
   ["ai", "Connect your AI"],
@@ -90,6 +91,17 @@ export function GuideContent({ stickyTop = "lg:top-24" }: { stickyTop?: string }
               <p>An ISRC is the permanent ID of one recording or one video. Stores use it to count plays and pay royalties. Zinema has its own numbers and Zinema OS gives them out, so you never type or pick one. This is how to read them:</p>
               <IsrcRules />
               <p>You see the number next to the song title and beside each video format. On a song page, open <b>How to read the ISRC numbers</b> to see that song&apos;s own numbers explained part by part.</p>
+            </Section>
+
+            <Section id="revenue" title="Revenue">
+              <p><b>Revenue</b> is visible to admins and owners only. Each line is one payment or invoice: the month it is for, the amount as written on the statement, who paid (for example “PDL - Spotify”, a brand or a client), the type, department, page and, if it belongs to one, the song.</p>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>Only real numbers: every line needs the statement or invoice number, or a link to the statement. Never type an estimate.</li>
+                <li><b>Expected</b> → <b>Invoiced</b> (needs the invoice number) → <b>Received</b> (needs the date and a proof link, such as the bank entry or the platform statement).</li>
+                <li>Foreign currency: enter the amount as on the statement and the exchange rate used; the rupee figure is worked out.</li>
+                <li>Every change is kept in the line&apos;s history, including deletions.</li>
+              </ul>
+              <p>Totals are shown by month, department, page, type, song (split by platform) and top 5 sources. An assistant connected through <b>Connect AI</b> can read the same totals for the Monday weekly and the 1st-of-month update.</p>
             </Section>
 
             <Section id="files" title="Files & Google Drive">

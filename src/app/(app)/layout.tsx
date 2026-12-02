@@ -70,11 +70,11 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
 
 async function NavWithCount() {
   const s = await getSession();
-  return <Nav unread={s.unread} />;
+  return <Nav unread={s.unread} admin={s.isAdmin || s.isOwner} />;
 }
 async function Tabs() {
   const s = await getSession();
-  return <MobileTabs unread={s.unread} />;
+  return <MobileTabs unread={s.unread} admin={s.isAdmin || s.isOwner} />;
 }
 
 async function Today() {

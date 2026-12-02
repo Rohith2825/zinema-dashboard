@@ -12,6 +12,7 @@ import { spotifyConfigured, syncSpotify } from "@/lib/spotify";
 import { PerformanceError, pullYouTube } from "@/lib/performance";
 import { RULE_GROUPS } from "@/lib/audit/rules-spec";
 import { sendTeamEmails, teamEmail } from "@/lib/email";
+import { DEPARTMENTS, REVENUE_STATUSES, SOURCE_TYPES, isMonth } from "@/lib/revenue";
 
 async function ctx() {
   const supabase = await createClient();
@@ -765,4 +766,68 @@ export async function sendTeamMessage(_: ActionState, fd: FormData): Promise<Act
   const inbox = `It is in ${people.length} ${people.length === 1 ? "person's" : "people's"} Inbox`;
   if (!sent.ok) return { error: `${inbox}, but the emails didn't go out: ${sent.error}` };
   return { ok: `Sent. ${inbox}${emailed.length ? ` and was emailed to ${emailed.length}` : ""}.${people.length - emailed.length ? ` ${people.length - emailed.length} have emails switched off.` : ""}` };
+}
+
+// ─────────── Revenue (admins and owners) ───────────
+const REVENUE_ERRORS: [string, string][] = [
+  ["revenue_has_source", "Add the statement or invoice number, or a link to the statement. Amounts must come from a statement or invoice, never an estimate."],
+  ["revenue_invoiced_ref", "An invoiced line needs the invoice number."],
+  ["revenue_received", "A received line needs the date it arrived and a link to the proof (bank or platform statement)."],
+  ["revenue_inr_rate", "For INR the exchange rate is always 1."],
+  ["row-level security", "Only admins and owners can add or change revenue."],
+];
+
+/** Adds or edits one income line. The database checks the rules again and keeps the history. */
+export async function saveRevenue(_: ActionState, fd: FormData): Promise<ActionState> {
+  const { supabase, uid } = await ctx();
+  const id = str(fd, "id");
+  const month = str(fd, "period_month");
+  if (!isMonth(month)) return fail("Choose the month the income is for.");
+  const amount = Number((str(fd, "amount") ?? "").replace(/,/g, ""));
+  if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1e11) return fail("Enter the amount as written on the statement or invoice.");
+  const currency = (str(fd, "currency") ?? "INR").toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) return fail("Currency must be a 3-letter code such as INR or USD.");
+  const fx = currency === "INR" ? 1 : Number(str(fd, "fx_rate") ?? NaN);
+  if (!Number.isFinite(fx) || fx <= 0) return fail(`Enter the exchange rate used to turn ${currency} into rupees (from the bank or statement).`);
+  const source = str(fd, "source_type"), department = str(fd, "department"), status = str(fd, "status") ?? "expected";
+  if (!SOURCE_TYPES.some((x) => x.key === source)) return fail("Choose the type of income.");
+  if (!DEPARTMENTS.some((x) => x.key === department)) return fail("Choose the department.");
+  if (!REVENUE_STATUSES.some((x) => x.key === status)) return fail("Choose a status.");
+  const counterparty = str(fd, "counterparty");
+  if (!counterparty || counterparty.length < 2) return fail("Who paid or will pay? (platform, brand or client)");
+  const proof = str(fd, "proof_url");
+  if (proof && !/^https:\/\//.test(proof)) return fail("The proof must be a link starting with https:// (for example a Drive link).");
+
+  let songId: string | null = null;
+  let pageId = str(fd, "page_id");
+  const code = str(fd, "song_code")?.toUpperCase();
+  if (code) {
+    const { data: song } = await supabase.from("songs").select("id, page_id").eq("code", code).maybeSingle();
+    if (!song) return fail(`No song with the code ${code}.`);
+    songId = song.id as string;
+    pageId ??= song.page_id as string;
+  }
+  if (!pageId) return fail("Choose the page this income belongs to.");
+
+  const row = {
+    period_month: `${month}-01`, amount, currency, fx_rate: fx, source_type: source, department, status,
+    page_id: pageId, song_id: songId, counterparty, reference_no: str(fd, "reference_no"), proof_url: proof,
+    received_on: str(fd, "received_on"), notes: str(fd, "notes"),
+  };
+  const res = id
+    ? await supabase.from("revenue_entries").update(row).eq("id", id).select("id")
+    : await supabase.from("revenue_entries").insert({ ...row, entered_by: uid }).select("id");
+  if (res.error) return fail(REVENUE_ERRORS.find(([k]) => res.error!.message.includes(k))?.[1] ?? friendly(res.error));
+  if (!res.data?.length) return fail("Only admins and owners can add or change revenue.");
+  refresh();
+  return { ok: id ? "Saved. The change is kept in the history." : "Added." };
+}
+
+export async function deleteRevenue(_: ActionState, fd: FormData): Promise<ActionState> {
+  const { supabase } = await ctx();
+  const { data, error } = await supabase.from("revenue_entries").delete().eq("id", str(fd, "id") ?? "").select("id");
+  if (error) return fail(friendly(error));
+  if (!data?.length) return fail("Only admins and owners can delete revenue.");
+  refresh();
+  return { ok: "Deleted. A copy is kept in the history." };
 }

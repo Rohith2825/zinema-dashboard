@@ -18,6 +18,7 @@ export const GROUPS = [
       { href: "/catalog", label: "Catalog", icon: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" },
       { href: "/calendar", label: "Calendar", icon: "M5 6h14v14H5zM5 10h14M9 3v4M15 3v4" },
       { href: "/tasks", label: "Tasks", icon: "M4 7l2 2 3-4M4 16l2 2 3-4M13 7h7M13 17h7" },
+      { href: "/revenue", label: "Revenue", icon: "M12 3v18M17 7.5C17 5.6 14.8 4.5 12 4.5S7 5.6 7 7.5s2.2 3 5 3.5 5 1.6 5 3.5-2.2 3-5 3-5-1.1-5-3", admin: true },
     ],
   },
   {
@@ -33,18 +34,18 @@ export const GROUPS = [
   },
 ];
 
-export function Nav({ unread = 0 }: { unread?: number }) {
-  return <NavLinks path={usePathname()} unread={unread} />;
+export function Nav({ unread = 0, admin = false }: { unread?: number; admin?: boolean }) {
+  return <NavLinks path={usePathname()} unread={unread} admin={admin} />;
 }
 
 /** Presentational links (usable as a Suspense fallback with no path). */
-export function NavLinks({ path, unread = 0 }: { path: string; unread?: number }) {
+export function NavLinks({ path, unread = 0, admin = false }: { path: string; unread?: number; admin?: boolean }) {
   return (
     <nav className="flex gap-1 md:flex-col md:gap-6">
       {GROUPS.map((g) => (
         <div key={g.label} className="flex gap-1 md:flex-col">
           <p className="mb-1 hidden px-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-neutral-600 md:block">{g.label}</p>
-          {g.links.map((l) => {
+          {g.links.filter((l) => admin || !("admin" in l)).map((l) => {
             const active = path === l.href || path.startsWith(l.href + "/") || (l.href === "/board" && path.startsWith("/songs"));
             return (
               <Link
@@ -72,7 +73,7 @@ export function NavLinks({ path, unread = 0 }: { path: string; unread?: number }
 }
 
 /** Phone navigation: four main tabs plus "More" for everything else. The More sheet closes on any choice, on a tap outside, and on Escape. */
-export function MobileTabs({ unread = 0 }: { unread?: number }) {
+export function MobileTabs({ unread = 0, admin = false }: { unread?: number; admin?: boolean }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLElement>(null);
@@ -89,9 +90,9 @@ export function MobileTabs({ unread = 0 }: { unread?: number }) {
     };
   }, [open]);
 
-  const all = GROUPS.flatMap((g) => g.links);
-  const main = all.slice(0, 4);
-  const rest = all.slice(4);
+  const all = GROUPS.flatMap((g) => g.links).filter((l) => admin || !("admin" in l));
+  const main = all.filter((l) => !("admin" in l)).slice(0, 4);
+  const rest = all.filter((l) => !main.includes(l));
   const is = (href: string) => path === href || path.startsWith(href + "/") || (href === "/board" && path.startsWith("/songs"));
   const restActive = rest.some((l) => is(l.href));
   const item = (active: boolean) => `flex flex-1 flex-col items-center gap-0.5 rounded-2xl py-1.5 text-[10px] font-medium ${active ? "text-white" : "text-neutral-500"}`;

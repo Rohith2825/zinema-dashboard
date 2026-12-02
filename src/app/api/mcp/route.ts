@@ -19,7 +19,8 @@ Start with whoami. Songs are addressed by code (TAM-0007). get_song returns the 
 Rules the server enforces: the core team submits files, a different core member or an admin checks them (never your own), only admins and owners advance a stage, and every song needs 3 carousels + 3 verticals. If a tool says you lack permission, tell the user rather than trying another route.
 Files live in Google Drive: use save_to_drive to file anything you produce into the song's folder. Dates are India time.
 Audits: run_audit measures a master (loudness, true peak, clipping) or checks artwork in code, so quote its numbers and never estimate your own. For lyrics, read them with get_lyrics and save your review with record_audit. Captions you write go on the song with save_captions. Audits and captions are recommendations; a person approves.
-standup lists what is waiting, late or blocked today. performance returns saved numbers; pull_performance fetches fresh YouTube numbers and record_metric saves a number you read from another platform.`;
+standup lists what is waiting, late or blocked today. performance returns saved numbers; pull_performance fetches fresh YouTube numbers and record_metric saves a number you read from another platform.
+Revenue (admins and owners only): revenue_summary and revenue_lines give recorded income by month, song, page, department and type for the Monday weekly and the 1st-of-month update. Quote the amounts as they are; never estimate.`;
 
 // run_audit reads a full master from Drive and measures it.
 export const maxDuration = 300;

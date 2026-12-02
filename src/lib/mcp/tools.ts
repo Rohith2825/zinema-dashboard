@@ -5,6 +5,7 @@ import { SITE_URL } from "@/lib/site";
 import { aiConfigured } from "@/lib/audit/ai";
 import { PerformanceError, latestMetrics, pullYouTube, youtubeConfigured } from "@/lib/performance";
 import { buildStandup } from "@/lib/standup";
+import { departmentLabel, fetchRevenue, isMonth, monthLabel, sourceLabel, summarise, type Bucket, type RevenueFilter } from "@/lib/revenue";
 import { AuditError, draftCaptions, readLyrics, runAudit } from "@/lib/audit/run";
 import { spotifyConfigured, syncSpotify } from "@/lib/spotify";
 import { FORMAT_PLATFORMS, KIND_LABEL, PLATFORM_LABEL, STAGES } from "@/lib/types";
@@ -77,6 +78,18 @@ async function formatById(ctx: McpAuth, id: string) {
   const data = check(await ctx.supabase.from("song_formats").select("id, song_id, kind, label, status, deliverable_id").eq("id", id).maybeSingle());
   if (!data) throw new ToolError("Format not found. Use get_song to see a song's formats and their ids.");
   return data;
+}
+
+/** Months and filters for the revenue tools; refuses anyone who isn't an admin or owner. */
+async function revenueFilter(ctx: McpAuth, a: Args): Promise<RevenueFilter> {
+  const allowed = check(await ctx.supabase.rpc("is_admin_or_owner"));
+  if (!allowed) throw new ToolError("Only admins and owners can see revenue.");
+  const now = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7);
+  const from = str(a, "from") ?? now, to = str(a, "to") ?? from;
+  if (!isMonth(from) || !isMonth(to)) throw new ToolError("Months must look like 2027-01.");
+  const song = str(a, "code") ? await songByCode(ctx, str(a, "code")!) : null;
+  const page = str(a, "page") ? await pageBy(ctx, str(a, "page")!) : null;
+  return { from: from <= to ? from : to, to: from <= to ? to : from, songId: song?.id, pageId: page?.id };
 }
 
 export const TOOLS: Tool[] = [
@@ -725,6 +738,72 @@ export const TOOLS: Tool[] = [
         { onConflict: "song_id,platform,url,metric,captured_on" },
       ));
       return { saved: true, url: songUrl(song.code) };
+    },
+  },
+  // ───────────── Revenue (admins and owners) ─────────────
+  {
+    name: "revenue_summary",
+    title: "Revenue summary",
+    description:
+      "Zinema's recorded income for a span of months, in rupees, for the Monday weekly and the 1st-of-month update. Returns totals (expected, invoiced, received) and the same split by month, department, page, type of income, song, and the top 5 sources. Only admins and owners can read revenue. Amounts are exactly what was entered from statements and invoices: report them as they are, never estimate or fill gaps, and say when a month has nothing recorded.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        from: s("First month, YYYY-MM (default: this month)"),
+        to: s("Last month, YYYY-MM (default: same as from)"),
+        code: s("Only this song (optional)"),
+        page: s("Only this page, e.g. tamil (optional)"),
+      },
+    },
+    readOnly: true,
+    async run(ctx, a) {
+      const f = await revenueFilter(ctx, a);
+      const rows = await fetchRevenue(ctx.supabase, f);
+      const sum = summarise(rows);
+      const strip = (b: Bucket) => ({ label: b.label, expected: b.expected, invoiced: b.invoiced, received: b.received, total: b.total, lines: b.lines });
+      return {
+        months: `${monthLabel(f.from)} to ${monthLabel(f.to)}`,
+        currency: "INR",
+        lines: rows.length,
+        totals: strip(sum.totals),
+        by_month: sum.byMonth.map(strip),
+        by_department: sum.byDepartment.map(strip),
+        by_page: sum.byPage.map(strip),
+        by_type: sum.bySource.map(strip),
+        top_5_sources: sum.topSources.map(strip),
+        by_song: sum.bySong.map(strip),
+        note: rows.length ? undefined : "No income is recorded for these months yet.",
+      };
+    },
+  },
+  {
+    name: "revenue_lines",
+    title: "Revenue lines",
+    description: "The individual income lines behind revenue_summary (month, who paid, type, department, page, song, status, amount in its own currency and in rupees, reference, proof link). Admins and owners only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        from: s("First month, YYYY-MM (default: this month)"),
+        to: s("Last month, YYYY-MM (default: same as from)"),
+        code: s("Only this song (optional)"),
+        page: s("Only this page (optional)"),
+        status: s("Only this status", { enum: ["expected", "invoiced", "received"] }),
+      },
+    },
+    readOnly: true,
+    async run(ctx, a) {
+      const f = await revenueFilter(ctx, a);
+      const rows = await fetchRevenue(ctx.supabase, { ...f, status: str(a, "status") });
+      return {
+        months: `${monthLabel(f.from)} to ${monthLabel(f.to)}`,
+        lines: rows.slice(0, 500).map((r) => ({
+          month: r.period_month.slice(0, 7), paid_by: r.counterparty, type: sourceLabel(r.source_type), department: departmentLabel(r.department),
+          page: r.page?.name, song: r.song ? `${r.song.code} ${r.song.title}` : null, status: r.status,
+          amount: r.amount, currency: r.currency, fx_rate: r.fx_rate, amount_inr: r.amount_inr,
+          reference_no: r.reference_no, received_on: r.received_on, proof: r.proof_url, notes: r.notes,
+        })),
+        truncated: rows.length > 500 || undefined,
+      };
     },
   },
   // ───────────── Audits & captions ─────────────
